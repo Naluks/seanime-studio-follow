@@ -18,3 +18,7 @@ Then reload the page (Ctrl+R) and grant the permissions.
 - storage: remembers who you follow and the cache
 
 Note: Seanime only passes data to plugin pages while an AniList account is logged in.
+
+## Changelog
+
+- 1.1.0: New Studios tab with search, hover Follow, studio stats (shows, average score, what you watched, your average), and a studio page with Genre/Year/Season/Format/Status/My list/Sort filters.
