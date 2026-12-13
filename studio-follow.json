@@ -1,0 +1,23 @@
+{
+  "id": "studio-follow",
+  "name": "Studio Follow",
+  "version": "1.0.0",
+  "manifestURI": "https://raw.githubusercontent.com/Naluks/seanime-studio-follow/main/studio-follow.json",
+  "language": "javascript",
+  "type": "plugin",
+  "description": "A page with a sidebar icon that suggests the studios and staff behind your highest rated anime and lists their new and upcoming anime, with follow and unfollow.",
+  "author": "Naluks",
+  "icon": "https://raw.githubusercontent.com/Naluks/seanime-studio-follow/main/icon.png",
+  "website": "https://github.com/Naluks/seanime-studio-follow",
+  "readme": "https://raw.githubusercontent.com/Naluks/seanime-studio-follow/main/README.md",
+  "notes": "Read only: it never changes your AniList. Requests to AniList are spaced out and cached.",
+  "lang": "multi",
+  "payloadURI": "https://raw.githubusercontent.com/Naluks/seanime-studio-follow/main/code.js",
+  "plugin": {
+    "version": "1",
+    "permissions": {
+      "scopes": ["storage", "anilist", "database", "anilist-token"],
+      "allow": {}
+    }
+  }
+}
