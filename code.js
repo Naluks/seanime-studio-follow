@@ -6,11 +6,13 @@ function init() {
     $ui.register((ctx) => {
         const ICON = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 21h18\"/><path d=\"M5 21V8l7-5 7 5v13\"/><path d=\"M9 21v-6h6v6\"/><path d=\"M12 9v.01\"/></svg>"
         const MEDIA_TTL = 7 * 24 * 3600 * 1000
-        const FEED_TTL = 12 * 3600 * 1000
+        const FEED_TTL = 24 * 3600 * 1000
         const STATS_TTL = 7 * 24 * 3600 * 1000
         const STUDIO_PAGE_TTL = 6 * 3600 * 1000
         const TOP_LIMIT = 30
-        const GAP = 700 // ms between AniList requests
+        const GAP = 2500 // ms between AniList requests (slow on purpose: Seanime shares the same AniList limit)
+        const START_DELAY = 25000 // let Seanime finish its own start-up requests first
+        const RATE_PAUSE = 90000
 
         // ---------------------------------------------------------------- storage
         function load(key, fallback) {
@@ -193,12 +195,17 @@ function init() {
             progress.total++
             pump()
         }
+        let pausedUntil = 0
+        let sinceSave = 0
+        function isRateLimit(e) {
+            return /429|too many|rate.?limit|slow down/i.test(msg(e))
+        }
         function pump() {
             if (pumping) return
             pumping = true
             publish()
             const step = () => {
-                const job = queue.shift()
+                const job = queue[0]
                 if (!job) {
                     pumping = false
                     progress = { done: 0, total: 0 }
@@ -207,27 +214,45 @@ function init() {
                     publish()
                     return
                 }
+                if (Date.now() < pausedUntil) {
+                    ctx.setTimeout(step, Math.min(5000, pausedUntil - Date.now() + 50))
+                    return
+                }
+                queue.shift()
                 try {
                     job.run()
                     lastError = ""
+                    waiting = false
                 }
                 catch (e) {
-                    failedAt[job.key] = Date.now()
-                    lastError = msg(e)
-                    console.warn("studio-follow: request failed (" + job.key + ")", e)
+                    if (isRateLimit(e)) {
+                        // AniList asked us to slow down: put the job back and wait, nothing else is requested meanwhile
+                        queue.unshift(job)
+                        pausedUntil = Date.now() + RATE_PAUSE
+                        waiting = true
+                        lastError = "AniList rate limit, waiting a minute and a half before going on"
+                        console.warn("studio-follow: rate limited, pausing")
+                    }
+                    else {
+                        failedAt[job.key] = Date.now()
+                        lastError = msg(e)
+                        console.warn("studio-follow: request failed (" + job.key + ")", e)
+                    }
                 }
-                progress.done++
+                if (!waiting) progress.done++
+                if (++sinceSave >= 4) { sinceSave = 0; saveCache(); saveStudioOf() }
                 publish()
                 ctx.setTimeout(step, GAP)
             }
             ctx.setTimeout(step, 30)
         }
+        let waiting = false
 
         // Everything the pages need, asked for in a sensible order
         function planJobs(force) {
             let top = []
             try { top = topRated() } catch (e) { lastError = "could not read your list: " + msg(e) }
-            if (force) Object.keys(cache).forEach((k) => { if (k.charAt(0) === "s" || k.charAt(0) === "p" || k.charAt(0) === "g") delete cache[k] })
+            if (force) Object.keys(cache).forEach((k) => { if (k.indexOf("s:") === 0 || k.indexOf("p:") === 0) delete cache[k] })
             const need = top.map((t) => t.id).filter((id) => !fresh("m:" + id, MEDIA_TTL))
             for (let i = 0; i < need.length; i += 8) {
                 const ids = need.slice(i, i + 8)
@@ -388,6 +413,10 @@ function init() {
                     sp.loading = false
                     sp.done = true
                     sp.at = Date.now()
+                    cache["sp:" + id] = { at: sp.at, data: { name: sp.name, favourites: sp.favourites, total: sp.total, items: sp.items } }
+                    const keep = Object.keys(cache).filter((k) => k.indexOf("sp:") === 0).sort((a, b) => cache[b].at - cache[a].at)
+                    keep.slice(12).forEach((k) => delete cache[k])
+                    saveCache()
                 }
                 publishStudio(id)
             } }, true)
@@ -395,6 +424,10 @@ function init() {
 
         function openStudio(id, name) {
             let sp = studioPages[id]
+            const saved = cache["sp:" + id]
+            if (!sp && saved && Date.now() - saved.at < 24 * 3600 * 1000) {
+                sp = studioPages[id] = { id: id, name: saved.data.name, favourites: saved.data.favourites, items: saved.data.items, total: saved.data.total, loading: false, done: true, error: "", at: saved.at }
+            }
             if (!sp || (sp.done && Date.now() - sp.at > STUDIO_PAGE_TTL) || sp.error) {
                 sp = studioPages[id] = { id: id, name: name || "", items: [], total: 0, loading: true, done: false, error: "", at: 0 }
                 loadStudioPage(id, 1)
@@ -502,7 +535,7 @@ function init() {
                 var s = ""
                 if (D.noToken) s = "<div class=\"note err\">Log in to AniList in Seanime first.</div>"
                 else if (D.loading) s = "<div class=\"note\">Loading from AniList... " + D.progress.done + " / " + D.progress.total + "<div class=\"bar\"><i style=\"width:" + (D.progress.total ? Math.round(100 * D.progress.done / D.progress.total) : 0) + "%\"></i></div></div>"
-                if (D.error && !D.loading) s += "<div class=\"note err\">Some requests failed: " + esc(D.error) + " (Refresh to retry)</div>"
+                if (D.error) s += "<div class=\"note err\">Some requests failed: " + esc(D.error) + " (Refresh to retry)</div>"
                 $("status").innerHTML = s
             }
 
@@ -696,16 +729,25 @@ function init() {
         wv.setContent(() => html())
 
         // ---------------------------------------------------------------- events from the page
-        wv.channel.on("sf:ready", () => {
+        // Everything runs by itself in the background, slowly, and only for what is missing or old
+        const loadedAt = Date.now()
+        function planAll() {
+            if (Date.now() - loadedAt < START_DELAY) return
             planJobs(false)
             planStudiosTab()
+        }
+        ctx.setTimeout(planAll, START_DELAY + 500)
+        ctx.setInterval(planAll, 6 * 3600 * 1000)
+
+        wv.channel.on("sf:ready", () => {
+            planAll()
             publish()
         })
-        wv.channel.on("sf:studios", () => planStudiosTab())
+        wv.channel.on("sf:studios", () => planAll())
         wv.channel.on("sf:reload", () => {
             Object.keys(failedAt).forEach((k) => delete failedAt[k])
-            planJobs(true)
-            planStudiosTab()
+            planJobs(true) // only the listing (what your followed studios and staff released) is asked again
+            planStudiosTab() // plus anything new on your list
         })
         wv.channel.on("sf:onlist", (p) => {
             prefs.showOnList = !!(p && p.v)
