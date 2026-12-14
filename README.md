@@ -10,6 +10,9 @@ Studio Follow adds its own page where you follow studios, directors, original cr
 - **Suggestions** - studios and staff found in your highest rated anime (within 15 points of your best score). Press **Follow** on the ones you like.
 - **Studios** - search every studio on AniList. Cards show the number of shows, the average score, **how many you watched** and **your average score**. Sort by shows watched, your average, name, shows released or highest average score. **Hover a card to follow it.**
 - **Studio page** - click a studio to see all its anime with filters for **Genre, Year, Season, Format, Status, My list (watched / on list / not on list)** and **Sort**, and a **Follow** button.
+- **Browse all AniList studios** - tick it on the Studios tab to list every studio on AniList (most favourited first, 24 at a time, with **Load more studios**). Off by default: the tab then shows only the studios of your list.
+- **Load missing anime** - the studio page lists the shows where the studio is the main studio. The **Load missing anime** button adds every other show it took part in, and anything past the first pages.
+- **Studio name link** - click the studio name on its page to open it on AniList.
 - **Following** - everyone you follow, with **Unfollow**.
 
 ## Requirements
@@ -43,6 +46,7 @@ Studio Follow adds its own page where you follow studios, directors, original cr
 | --- | --- |
 | `anilist` | Reads your list. |
 | `anilist-token`, `database` | Asks AniList about studios and staff with your token (this plugin never changes your list). |
+| `dom-script-manipulation` (script permission) | Opens the AniList page of a studio when you click its name. The plugin page cannot open links itself. |
 | `storage` | Remembers who you follow and keeps a cache so data is not reloaded on every start. |
 
 ## How to use it
@@ -67,6 +71,7 @@ AniList limits how many requests one connection can make, and Seanime itself use
 
 ## Changelog
 
+- **1.4.0** - Browse all AniList studios (optional), Load missing anime button on studio pages, studio name opens its AniList page (needs the script permission: remove and re-add the plugin, then grant it).
 - **1.3.0** - Pace menu and growing waits after a rate limit.
 - **1.2.0** - Gentler loading, saved data.
 - **1.1.0** - Studios tab, studio pages and filters.

@@ -26,7 +26,7 @@ function init() {
         let follows = load("follows", { studios: {}, staff: {} })
         if (!follows.studios) follows.studios = {}
         if (!follows.staff) follows.staff = {}
-        let prefs = Object.assign({ showOnList: false, pace: "slow" }, load("prefs", {}))
+        let prefs = Object.assign({ showOnList: false, pace: "slow", browseAll: false }, load("prefs", {}))
         if (!PACES[prefs.pace]) prefs.pace = "slow"
         let cache = load("cache", {}) // key -> { at, data }
         let studioOf = load("studioOf", {}) // media id -> [[studio id, name]]
@@ -63,7 +63,7 @@ function init() {
         }
 
         function topRated() {
-            const rated = collectionEntries().filter((e) => Number(e.score) > 0 && (e.status === "COMPLETED" || e.status === "CURRENT" || e.status === "REPEATING" || e.status === "PAUSED"))
+            const rated = collectionEntries().filter((e) => Number(e.score) > 0 && ["COMPLETED", "CURRENT", "REPEATING", "PAUSED"].indexOf(String(e.status)) > -1)
             rated.sort((a, b) => Number(b.score) - Number(a.score))
             const best = Number(rated[0] && rated[0].score) || 0
             let cut = rated.filter((e) => Number(e.score) >= best - 15)
@@ -396,6 +396,7 @@ function init() {
                 items: items,
                 hiddenOnList: hidden,
                 showOnList: !!prefs.showOnList,
+                browseAll: !!prefs.browseAll,
                 suggestStudios: rank(studios, follows.studios),
                 suggestStaff: rank(staff, follows.staff),
                 followed: {
@@ -442,11 +443,49 @@ function init() {
             }, fast: true }, true)
         }
 
+        // The first listing only has the shows where the studio is the main studio, and stops after 8 pages:
+        // this one asks for everything the studio took part in and adds what is missing
+        function loadMissing(id, page) {
+            const sp = studioPages[id]
+            if (!sp) return
+            sp.extraLoading = true
+            enqueue({ key: "spm:" + id + ":" + page, run: () => {
+                try {
+                    const data = gql("query($id:Int,$p:Int){Studio(id:$id){id media(sort:START_DATE_DESC,perPage:50,page:$p){pageInfo{hasNextPage total} nodes{" + MEDIA_FIELDS + " genres}}}}", { id: id, p: page })
+                    const s = data && data.Studio
+                    if (!s) throw new Error("studio not found")
+                    const have = {}
+                    sp.items.forEach((m) => { have[m.id] = 1 })
+                    ;((s.media && s.media.nodes) || []).filter(Boolean).forEach((n) => {
+                        if (String(n.format || "") === "MUSIC" || have[Number(n.id)]) return
+                        have[Number(n.id)] = 1
+                        sp.items.push(slimMedia(n))
+                        sp.added = (sp.added || 0) + 1
+                    })
+                    sp.total = Math.max(sp.total, Number(s.media && s.media.pageInfo && s.media.pageInfo.total) || 0)
+                    const more = !!(s.media && s.media.pageInfo && s.media.pageInfo.hasNextPage) && page < 40
+                    if (more) loadMissing(id, page + 1)
+                    else {
+                        sp.extraLoading = false
+                        sp.extra = true
+                        sp.at = Date.now()
+                        cache["sp:" + id] = { at: sp.at, data: { name: sp.name, favourites: sp.favourites, total: sp.total, items: sp.items, extra: true } }
+                        saveCache()
+                    }
+                }
+                catch (e) {
+                    if (!isRateLimit(e)) { sp.extraLoading = false; sp.error = msg(e) }
+                    throw e
+                }
+                publishStudio(id)
+            }, fast: true }, true)
+        }
+
         function openStudio(id, name) {
             let sp = studioPages[id]
             const saved = cache["sp:" + id]
             if (!sp && saved && Date.now() - saved.at < 24 * 3600 * 1000) {
-                sp = studioPages[id] = { id: id, name: saved.data.name, favourites: saved.data.favourites, items: saved.data.items, total: saved.data.total, loading: false, done: true, error: "", at: saved.at }
+                sp = studioPages[id] = { id: id, name: saved.data.name, favourites: saved.data.favourites, items: saved.data.items, total: saved.data.total, loading: false, done: true, error: "", at: saved.at, extra: !!saved.data.extra }
             }
             if (!sp || (sp.done && Date.now() - sp.at > STUDIO_PAGE_TTL) || sp.error) {
                 sp = studioPages[id] = { id: id, name: name || "", items: [], total: 0, loading: true, done: false, error: "", at: 0 }
@@ -478,6 +517,7 @@ function init() {
                 avg: n ? Math.round((sum / n) * 10) / 10 : 0,
                 watched: watched, myAvg: myN ? Math.round((mySum / myN) / 10 * 10) / 10 : 0,
                 following: !!follows.studios[id], seq: ++seq,
+                canMore: !sp.loading && !sp.extra && !sp.extraLoading, extraLoading: !!sp.extraLoading, extra: !!sp.extra, added: sp.added || 0,
             })
         }
 
@@ -491,9 +531,14 @@ function init() {
         const dataState = ctx.state(null)
         const studioState = ctx.state(null)
         const searchState = ctx.state({ q: "", results: [], loading: false, error: "" })
+        const browseState = ctx.state({ items: [], more: true, loading: false, error: "" })
+        let browseItems = []
+        let browsePage = 0
+        let browseMore = true
         wv.channel.sync("sf:data", dataState)
         wv.channel.sync("sf:studio", studioState)
         wv.channel.sync("sf:search", searchState)
+        wv.channel.sync("sf:browse", browseState)
         let seq = 0
         function publish() {
             try {
@@ -508,7 +553,7 @@ function init() {
 
         // This function runs inside the page: it is sent as text
         function sfClient() {
-            var D = null, S = null, SR = null
+            var D = null, S = null, SR = null, BR = null
             var tab = "feed", view = 0, searchQ = "", sortKey = "watched", onlyFollowed = false
             var F = { genre: "", year: "", season: "", format: "", status: "", sort: "new", my: "" }
             var $ = function (id) { return document.getElementById(id) }
@@ -586,9 +631,10 @@ function init() {
                 if (F.sort === "score") list.sort(function (a, b) { return b.score - a.score })
                 else if (F.sort === "old") list.sort(function (a, b) { return (a.date ? a.date[0] * 10000 + a.date[1] * 100 + a.date[2] : 99999999) - (b.date ? b.date[0] * 10000 + b.date[1] * 100 + b.date[2] : 99999999) })
                 else if (F.sort === "title") list.sort(function (a, b) { return a.title.localeCompare(b.title) })
-                var head = "<div class=\"back\" data-a=\"back\">&larr; Back to studios</div><div class=\"shead\"><h2>" + esc(S.name || "Studio") + "</h2>"
+                var head = "<div class=\"back\" data-a=\"back\">&larr; Back to studios</div><div class=\"shead\"><h2><span class=\"lnk\" data-a=\"web\" data-id=\"" + S.id + "\" title=\"Open on AniList\">" + esc(S.name || "Studio") + "</span></h2>"
                     + "<button data-a=\"" + (S.following ? "unfollow" : "follow") + "\" data-k=\"studio\" data-id=\"" + S.id + "\" data-n=\"" + esc(S.name) + "\">" + (S.following ? "Unfollow" : "Follow this studio") + "</button></div>"
-                    + "<div class=\"facts\"><span>" + (S.total || items.length) + " shows</span>" + (S.avg ? "<span>Avg score " + S.avg + "%</span>" : "") + "<span>You watched " + S.watched + "</span>" + (S.myAvg ? "<span>Your avg " + S.myAvg + "/10</span>" : "") + (S.loading ? "<span class=\"dim\">Loading more...</span>" : "") + "</div>"
+                    + "<div class=\"facts\"><span>" + (S.total || items.length) + " shows</span>" + (S.avg ? "<span>Avg score " + S.avg + "%</span>" : "") + "<span>You watched " + S.watched + "</span>" + (S.myAvg ? "<span>Your avg " + S.myAvg + "/10</span>" : "") + (S.loading ? "<span class=\"dim\">Loading more...</span>" : "")
+                    + (S.extraLoading ? "<span class=\"dim\">Loading missing anime...</span>" : S.canMore ? "<button data-a=\"missing\">Load missing anime</button>" : S.extra ? "<span class=\"dim\">" + (S.added ? S.added + " missing anime added" : "Nothing was missing") + "</span>" : "") + "</div>"
                 var bar = "<div class=\"bar2\">"
                     + "<select data-f=\"genre\">" + options(keys(genres), F.genre, "All genres") + "</select>"
                     + "<select data-f=\"year\">" + options(keys(years, true), F.year, "All years") + "</select>"
@@ -610,13 +656,15 @@ function init() {
 
             // ---- studios tab
             function studiosView() {
-                var results = searchQ ? (SR && SR.q === searchQ ? SR.results : null) : D.mine
+                var browse = !searchQ && D.browseAll
+                var results = searchQ ? (SR && SR.q === searchQ ? SR.results : null) : browse ? (BR ? BR.items : []) : D.mine
                 var mineById = {}
                 D.mine.forEach(function (s) { mineById[s.id] = s })
                 var h = "<div class=\"bar2\"><input id=\"q\" type=\"search\" placeholder=\"Search studios on AniList...\" value=\"" + esc(searchQ) + "\">"
                     + "<select id=\"sortk\"><option value=\"watched\">Sort: shows I watched</option><option value=\"myAvg\">Sort: my average score</option><option value=\"name\">Sort: name</option><option value=\"total\">Sort: shows released</option><option value=\"avg\">Sort: highest average score</option></select>"
-                    + "<label><input type=\"checkbox\" id=\"onlyf\"" + (onlyFollowed ? " checked" : "") + "> Following only</label></div>"
-                if (!searchQ && !D.mine.length) h += "<div class=\"note\">" + (D.loading ? "Reading the studios of your list..." : "Your list has no studios yet. Search for one above.") + "</div>"
+                    + "<label><input type=\"checkbox\" id=\"onlyf\"" + (onlyFollowed ? " checked" : "") + "> Following only</label>"
+                    + "<label><input type=\"checkbox\" id=\"browseall\"" + (D.browseAll ? " checked" : "") + "> Browse all AniList studios</label></div>"
+                if (!searchQ && !browse && !D.mine.length) h += "<div class=\"note\">" + (D.loading ? "Reading the studios of your list..." : "Your list has no studios yet. Search for one above.") + "</div>"
                 if (searchQ && results === null) h += "<div class=\"note\">" + (SR && SR.error ? "Search failed: " + esc(SR.error) : "Searching...") + "</div>"
                 var list = (results || []).map(function (s) {
                     var m = mineById[s.id] || {}
@@ -632,6 +680,11 @@ function init() {
                 })
                 if (results !== null && !list.length && (searchQ || D.mine.length)) h += "<div class=\"note\">No studios found.</div>"
                 h += "<div class=\"sgrid\">" + list.map(studioCardHtml).join("") + "</div>"
+                if (browse) {
+                    if (BR && BR.error) h += "<div class=\"note err\">" + esc(BR.error) + "</div>"
+                    if (!BR || BR.loading) h += "<div class=\"note\">Loading studios...</div>"
+                    else if (BR.more) h += "<div class=\"note\"><button data-a=\"browsemore\">Load more studios</button></div>"
+                }
                 var active = document.activeElement && document.activeElement.id
                 var pos = active === "q" ? document.activeElement.selectionStart : 0
                 $("out").innerHTML = h
@@ -680,6 +733,7 @@ function init() {
             window.webview.on("sf:data", function (d) { D = d; draw() })
             window.webview.on("sf:studio", function (s) { S = s; if (tab === "studios" && view) studioView() })
             window.webview.on("sf:search", function (s) { SR = s; if (tab === "studios" && !view && searchQ) studiosView() })
+            window.webview.on("sf:browse", function (s) { BR = s; if (tab === "studios" && !view && !searchQ) studiosView() })
 
             var searchTimer = null
             document.addEventListener("input", function (e) {
@@ -696,6 +750,7 @@ function init() {
                 if (t.id === "pace") { window.webview.send("sf:pace", { v: t.value }); return }
                 if (t.id === "sortk") { sortKey = t.value; draw(); return }
                 if (t.id === "onlyf") { onlyFollowed = t.checked; draw(); return }
+                if (t.id === "browseall") { window.webview.send("sf:browseall", { v: t.checked }); return }
                 if (t.dataset && t.dataset.f) { F[t.dataset.f] = t.value; studioView() }
             })
             document.addEventListener("click", function (e) {
@@ -705,6 +760,9 @@ function init() {
                 if (t.id === "reload") { window.webview.send("sf:reload", {}); return }
                 var a = t.dataset.a
                 if (a === "back") { view = 0; S = null; draw(); return }
+                if (a === "browsemore") { window.webview.send("sf:browse", {}); return }
+                if (a === "missing") { window.webview.send("sf:missing", { id: view }); return }
+                if (a === "web") { window.webview.send("sf:web", { id: Number(t.dataset.id) }); return }
                 if (a === "studio") {
                     // the follow button sits inside the card: it must not open the studio
                     view = Number(t.dataset.id)
@@ -765,7 +823,66 @@ function init() {
             planAll()
             publish()
         })
-        wv.channel.on("sf:studios", () => planAll())
+        // Browse every studio of AniList, most favourited first, one page at a time
+        function loadBrowse() {
+            if (!browseMore || browseState.get().loading) return
+            if (Date.now() < pausedUntil) {
+                browseState.set({ items: browseItems, more: browseMore, loading: false, error: "AniList rate limit: wait a few minutes" })
+                return
+            }
+            browseState.set({ items: browseItems, more: browseMore, loading: true, error: "" })
+            ctx.setTimeout(() => {
+                try {
+                    const page = browsePage + 1
+                    const data = gql("query($p:Int){Page(page:$p,perPage:24){pageInfo{hasNextPage} studios(sort:FAVOURITES_DESC){" + STAT_FIELDS + "}}}", { p: page })
+                    const list = (data && data.Page && data.Page.studios) || []
+                    const have = {}
+                    browseItems.forEach((s) => { have[s.id] = 1 })
+                    list.filter(Boolean).forEach((s) => {
+                        if (have[Number(s.id)]) return
+                        browseItems.push(Object.assign({ id: Number(s.id), name: String(s.name) }, statOf(s)))
+                    })
+                    browsePage = page
+                    browseMore = !!(data && data.Page && data.Page.pageInfo && data.Page.pageInfo.hasNextPage)
+                    browseState.set({ items: browseItems, more: browseMore, loading: false, error: "" })
+                }
+                catch (e) {
+                    if (isRateLimit(e)) { pauseLen = Math.min(pauseLen ? pauseLen * 2 : RATE_PAUSE, 20 * 60 * 1000); pausedUntil = Date.now() + pauseLen }
+                    browseState.set({ items: browseItems, more: browseMore, loading: false, error: msg(e) })
+                }
+            }, 20)
+        }
+        wv.channel.on("sf:studios", () => {
+            planAll()
+            if (prefs.browseAll && !browseItems.length) loadBrowse()
+        })
+        wv.channel.on("sf:browse", () => loadBrowse())
+        wv.channel.on("sf:browseall", (p) => {
+            prefs.browseAll = !!(p && p.v)
+            savePrefs()
+            publish()
+            if (prefs.browseAll && !browseItems.length) loadBrowse()
+        })
+        wv.channel.on("sf:missing", (p) => {
+            if (p && p.id && studioPages[Number(p.id)] && !studioPages[Number(p.id)].extraLoading) {
+                studioPages[Number(p.id)].error = ""
+                loadMissing(Number(p.id), 1)
+                publishStudio(Number(p.id))
+            }
+        })
+        // The page runs in a sandbox that cannot open links: the plugin opens the AniList page for it
+        wv.channel.on("sf:web", async (p) => {
+            const id = Number(p && p.id)
+            if (!id) return
+            const url = "https://anilist.co/studio/" + id
+            try {
+                const script = await ctx.dom.createElement("script")
+                script.setProperty("text", "window.open(" + JSON.stringify(url) + ",\"_blank\");document.currentScript&&document.currentScript.remove()")
+            }
+            catch (e) {
+                ctx.toast.info("Open " + url)
+            }
+        })
         wv.channel.on("sf:reload", () => {
             Object.keys(failedAt).forEach((k) => delete failedAt[k])
             planJobs(true) // only the listing (what your followed studios and staff released) is asked again

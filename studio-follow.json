@@ -1,7 +1,7 @@
 {
   "id": "studio-follow",
   "name": "Studio Follow",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "manifestURI": "https://raw.githubusercontent.com/Naluks/seanime-studio-follow/main/studio-follow.json",
   "language": "javascript",
   "type": "plugin",
@@ -22,7 +22,14 @@
         "database",
         "anilist-token"
       ],
-      "allow": {}
+      "allow": {
+        "unsafeFlags": [
+          {
+            "flag": "dom-script-manipulation",
+            "reason": "Needed to open the AniList page of a studio in your browser when you click its name (the plugin page cannot open links by itself)."
+          }
+        ]
+      }
     }
   }
 }
