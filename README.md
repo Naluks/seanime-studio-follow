@@ -23,3 +23,4 @@ Note: Seanime only passes data to plugin pages while an AniList account is logge
 
 - 1.1.0: New Studios tab with search, hover Follow, studio stats (shows, average score, what you watched, your average), and a studio page with Genre/Year/Season/Format/Status/My list/Sort filters.
 - 1.2.0: Much gentler on AniList: one request every 2.5s, starts 25s after Seanime, pauses 90s on a rate limit, everything is saved so it is not reloaded on every start. Refresh only re-checks the listing of followed studios and staff. Studio pages are saved too.
+- 1.3.0: Pace menu: Slow (one request every 20-40 s, default), Normal, Fast. Rate-limit waits now grow (2, 4, 8... up to 20 minutes). Opening a studio is still quick.

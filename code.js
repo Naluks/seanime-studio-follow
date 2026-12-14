@@ -10,9 +10,10 @@ function init() {
         const STATS_TTL = 7 * 24 * 3600 * 1000
         const STUDIO_PAGE_TTL = 6 * 3600 * 1000
         const TOP_LIMIT = 30
-        const GAP = 2500 // ms between AniList requests (slow on purpose: Seanime shares the same AniList limit)
+        const PACES = { slow: [20000, 40000], normal: [8000, 15000], fast: [3000, 6000] } // ms between background requests (random in the range)
+        const FAST_GAP = 3000 // for what you ask for yourself (opening a studio)
         const START_DELAY = 25000 // let Seanime finish its own start-up requests first
-        const RATE_PAUSE = 90000
+        const RATE_PAUSE = 120000 // doubles every time it happens again, up to 20 minutes
 
         // ---------------------------------------------------------------- storage
         function load(key, fallback) {
@@ -25,7 +26,8 @@ function init() {
         let follows = load("follows", { studios: {}, staff: {} })
         if (!follows.studios) follows.studios = {}
         if (!follows.staff) follows.staff = {}
-        let prefs = Object.assign({ showOnList: false }, load("prefs", {}))
+        let prefs = Object.assign({ showOnList: false, pace: "slow" }, load("prefs", {}))
+        if (!PACES[prefs.pace]) prefs.pace = "slow"
         let cache = load("cache", {}) // key -> { at, data }
         let studioOf = load("studioOf", {}) // media id -> [[studio id, name]]
         function saveFollows() { $storage.set("follows", follows) }
@@ -196,6 +198,13 @@ function init() {
             pump()
         }
         let pausedUntil = 0
+        let pauseLen = 0
+        let lastReq = 0
+        function gapMs(job) {
+            if (job && job.fast) return FAST_GAP
+            const r = PACES[prefs.pace]
+            return r[0] + Math.floor(Math.random() * (r[1] - r[0]))
+        }
         let sinceSave = 0
         function isRateLimit(e) {
             return /429|too many|rate.?limit|slow down/i.test(msg(e))
@@ -218,19 +227,29 @@ function init() {
                     ctx.setTimeout(step, Math.min(5000, pausedUntil - Date.now() + 50))
                     return
                 }
+                // wait for our turn: the gap since the last request depends on the pace chosen
+                if (!job.gap) job.gap = gapMs(job)
+                const need = job.gap - (Date.now() - lastReq)
+                if (need > 0) {
+                    ctx.setTimeout(step, Math.min(need, 5000))
+                    return
+                }
                 queue.shift()
+                lastReq = Date.now()
                 try {
                     job.run()
                     lastError = ""
                     waiting = false
+                    pauseLen = 0
                 }
                 catch (e) {
                     if (isRateLimit(e)) {
                         // AniList asked us to slow down: put the job back and wait, nothing else is requested meanwhile
                         queue.unshift(job)
-                        pausedUntil = Date.now() + RATE_PAUSE
+                        pauseLen = Math.min(pauseLen ? pauseLen * 2 : RATE_PAUSE, 20 * 60 * 1000)
+                        pausedUntil = Date.now() + pauseLen
                         waiting = true
-                        lastError = "AniList rate limit, waiting a minute and a half before going on"
+                        lastError = "AniList rate limit, waiting " + Math.round(pauseLen / 60000) + " minutes before going on"
                         console.warn("studio-follow: rate limited, pausing")
                     }
                     else {
@@ -242,7 +261,7 @@ function init() {
                 if (!waiting) progress.done++
                 if (++sinceSave >= 4) { sinceSave = 0; saveCache(); saveStudioOf() }
                 publish()
-                ctx.setTimeout(step, GAP)
+                ctx.setTimeout(step, 2000)
             }
             ctx.setTimeout(step, 30)
         }
@@ -386,6 +405,7 @@ function init() {
                 followedStudioIds: Object.keys(follows.studios).map(Number),
                 mine: mine,
                 topCount: top.length,
+                pace: prefs.pace,
                 loading: pumping,
                 progress: progress,
                 error: lastError,
@@ -419,7 +439,7 @@ function init() {
                     saveCache()
                 }
                 publishStudio(id)
-            } }, true)
+            }, fast: true }, true)
         }
 
         function openStudio(id, name) {
@@ -628,6 +648,7 @@ function init() {
                 ;["t1", "t2", "t3", "t4"].forEach(function (id) { var e = $(id); e.className = "tab" + (e.dataset.tab === tab ? " on" : "") })
                 $("onlistBox").style.display = tab === "feed" ? "inline" : "none"
                 $("onlist").checked = D.showOnList
+                if (document.activeElement !== $("pace")) $("pace").value = D.pace
                 statusLine()
                 var o = $("out")
                 var f = D.followed
@@ -672,6 +693,7 @@ function init() {
             document.addEventListener("change", function (e) {
                 var t = e.target
                 if (t.id === "onlist") { window.webview.send("sf:onlist", { v: t.checked }); return }
+                if (t.id === "pace") { window.webview.send("sf:pace", { v: t.value }); return }
                 if (t.id === "sortk") { sortKey = t.value; draw(); return }
                 if (t.id === "onlyf") { onlyFollowed = t.checked; draw(); return }
                 if (t.dataset && t.dataset.f) { F[t.dataset.f] = t.value; studioView() }
@@ -722,7 +744,7 @@ function init() {
                 + ".scr{position:absolute;right:.4rem;top:.4rem;font-size:.7rem;font-weight:700;padding:.1rem .4rem;border-radius:.4rem;background:rgba(0,0,0,.7)}.mine{position:absolute;left:0;right:0;bottom:0;padding:.25rem .4rem;font-size:.7rem;font-weight:700;background:rgba(97,82,223,.92);color:#fff;text-align:center}"
                 + ".t{margin-top:.45rem;font-weight:600;color:#fff;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer}.m{color:#a1a1aa;font-size:.75rem}"
                 + "</style></head><body><h1>Studio Follow</h1><div class=\"sub\">Follow studios and staff, and browse everything a studio made.</div>"
-                + "<div class=\"tabs\"><div class=\"tab on\" data-tab=\"feed\" id=\"t1\"></div><div class=\"tab\" data-tab=\"sug\" id=\"t2\"></div><div class=\"tab\" data-tab=\"studios\" id=\"t3\"></div><div class=\"tab\" data-tab=\"fol\" id=\"t4\"></div><span class=\"sp\"></span><label id=\"onlistBox\"><input type=\"checkbox\" id=\"onlist\"> Show anime already on my list</label><button id=\"reload\">Refresh</button></div>"
+                + "<div class=\"tabs\"><div class=\"tab on\" data-tab=\"feed\" id=\"t1\"></div><div class=\"tab\" data-tab=\"sug\" id=\"t2\"></div><div class=\"tab\" data-tab=\"studios\" id=\"t3\"></div><div class=\"tab\" data-tab=\"fol\" id=\"t4\"></div><span class=\"sp\"></span><label id=\"onlistBox\"><input type=\"checkbox\" id=\"onlist\"> Show anime already on my list</label>Pace <select id=\"pace\"><option value=\"slow\">Slow (one request every 20-40 s)</option><option value=\"normal\">Normal (8-15 s)</option><option value=\"fast\">Fast (3-6 s)</option></select> <button id=\"reload\">Refresh</button></div>"
                 + "<div id=\"status\"></div><div id=\"out\"><div class=\"note\">Loading...</div></div>"
                 + "<script>(" + String(sfClient) + ")()</script></body></html>"
         }
@@ -754,11 +776,23 @@ function init() {
             savePrefs()
             publish()
         })
+        wv.channel.on("sf:pace", (p) => {
+            if (p && PACES[p.v]) {
+                prefs.pace = p.v
+                savePrefs()
+                queue.forEach((j) => { j.gap = 0 })
+                publish()
+            }
+        })
         let searchSeq = 0
         wv.channel.on("sf:search", (p) => {
             const q = String((p && p.q) || "").trim()
             if (!q) return
             const mySeq = ++searchSeq
+            if (Date.now() < pausedUntil) {
+                searchState.set({ q: q, results: [], loading: false, error: "AniList rate limit: wait a few minutes" })
+                return
+            }
             searchState.set({ q: "", results: [], loading: true, error: "" })
             ctx.setTimeout(() => {
                 try {
