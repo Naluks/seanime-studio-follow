@@ -818,7 +818,8 @@ function init() {
                 var o = $("out")
                 var f = D.followed
                 if (tab === "studios") {
-                    if (view) { if (vk === "staff") staffView(); else studioView() }
+                    // an open studio / staff page is only redrawn when its own data changes (not for every background update)
+                    if (view) { if (!$("out").querySelector(".shead")) { if (vk === "staff") staffView(); else studioView() } }
                     else studiosView()
                     return
                 }
@@ -843,8 +844,10 @@ function init() {
             }
 
             window.webview.on("sf:data", function (d) { D = d; draw() })
-            window.webview.on("sf:studio", function (s) { S = s; if (tab === "studios" && view && vk === "studio") studioView() })
-            window.webview.on("sf:staff", function (s) { ST2 = s; if (tab === "studios" && view && vk === "staff") staffView() })
+            var lastSig = { studio: "", staff: "" }
+            function sigOf(s) { var c = {}; for (var k in s) if (k !== "seq") c[k] = s[k]; return JSON.stringify(c) }
+            window.webview.on("sf:studio", function (s) { var g = sigOf(s); S = s; if (g === lastSig.studio) return; lastSig.studio = g; if (tab === "studios" && view && vk === "studio") studioView() })
+            window.webview.on("sf:staff", function (s) { var g = sigOf(s); ST2 = s; if (g === lastSig.staff) return; lastSig.staff = g; if (tab === "studios" && view && vk === "staff") staffView() })
             window.webview.on("sf:search", function (s) { SR = s; if (tab === "studios" && !view && searchQ) studiosView() })
             window.webview.on("sf:browse", function (s) { BR = s; if (tab === "studios" && !view && !searchQ) studiosView() })
 
@@ -881,7 +884,7 @@ function init() {
                     tab = "studios"; vk = "staff"; view = Number(t.dataset.id); ST2 = null
                     F = { genre: "", year: "", season: "", format: "", status: "", sort: "new", my: "", studio: "" }
                     window.webview.send("sf:openstaff", { id: view, n: t.dataset.n || "" })
-                    draw()
+                    $("out").innerHTML = ""; lastSig = { studio: "", staff: "" }; draw()
                     return
                 }
                 if (a === "studio") {
@@ -892,7 +895,7 @@ function init() {
                     S = null
                     F = { genre: "", year: "", season: "", format: "", status: "", sort: "new", my: "", studio: "" }
                     window.webview.send("sf:openstudio", { id: view, n: t.dataset.n || "" })
-                    draw()
+                    $("out").innerHTML = ""; lastSig = { studio: "", staff: "" }; draw()
                     return
                 }
                 window.webview.send("sf:act", { a: a, k: t.dataset.k || "", id: Number(t.dataset.id), n: t.dataset.n || "" })
@@ -902,7 +905,7 @@ function init() {
 
         function html() {
             return "<!doctype html><html><head><meta charset=\"utf-8\"><style>"
-                + ":root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;padding:1.25rem 1.5rem 3rem;background:transparent;color:#e4e4e7;font:14px/1.4 Inter,system-ui,sans-serif}"
+                + ":root{color-scheme:dark}html{overflow:hidden}*{box-sizing:border-box}body{margin:0;padding:1.25rem 1.5rem 3rem;background:transparent;color:#e4e4e7;font:14px/1.4 Inter,system-ui,sans-serif}"
                 + "h1{font-size:1.6rem;margin:0 0 .25rem}h2{font-size:1.05rem;margin:1.4rem 0 .6rem}.sub{color:#a1a1aa;margin-bottom:1rem}"
                 + ".tabs{display:flex;gap:.5rem;margin:1rem 0;flex-wrap:wrap;align-items:center}.tab{padding:.45rem .9rem;border-radius:.6rem;background:rgba(255,255,255,.06);cursor:pointer;border:1px solid rgba(255,255,255,.08)}.tab.on{background:#6152df;border-color:#6152df;color:#fff}"
                 + ".sp{flex:1}button,label,select,input{font:inherit;color:#fff}button,select,input[type=search]{background:#18181b;border:1px solid rgba(255,255,255,.18);border-radius:.5rem;padding:.35rem .7rem}button,select{cursor:pointer}button:hover{background:#27272a}select option{background:#000;color:#fff}input[type=search]{min-width:15rem}"

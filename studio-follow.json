@@ -1,7 +1,7 @@
 {
   "id": "studio-follow",
   "name": "Studio Follow",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "manifestURI": "https://raw.githubusercontent.com/Naluks/seanime-studio-follow/main/studio-follow.json",
   "language": "javascript",
   "type": "plugin",

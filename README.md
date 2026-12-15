@@ -73,6 +73,7 @@ AniList limits how many requests one connection can make, and Seanime itself use
 
 ## Changelog
 
+- **1.5.1** - Fixed the page flickering / cards shaking on long lists (the page no longer shows its own scrollbar, which could make the layout flip back and forth). Open studio and staff pages are only redrawn when their own data changes.
 - **1.5.0** - Staff pages (studios and anime per person), studio names in Suggestions now open the studio page, and anime added by Load missing anime now follow the Newest sort.
 - **1.4.0** - Browse all AniList studios (optional), Load missing anime button on studio pages, studio name opens its AniList page (needs the script permission: remove and re-add the plugin, then grant it).
 - **1.3.0** - Pace menu and growing waits after a rate limit.
