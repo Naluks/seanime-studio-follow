@@ -414,6 +414,10 @@ function init() {
             }
         }
 
+        // newest first; shows without a date (not announced yet) count as the newest
+        function dateKey(m) { return m.date ? m.date[0] * 10000 + m.date[1] * 100 + m.date[2] : 99999999 }
+        function sortNewest(list) { list.sort((a, b) => dateKey(b) - dateKey(a)) }
+
         // ---------------------------------------------------------------- studio pages
         const studioPages = {} // id -> { id, name, favourites, items, total, loading, done, error, at }
 
@@ -463,6 +467,7 @@ function init() {
                         sp.added = (sp.added || 0) + 1
                     })
                     sp.total = Math.max(sp.total, Number(s.media && s.media.pageInfo && s.media.pageInfo.total) || 0)
+                    sortNewest(sp.items)
                     const more = !!(s.media && s.media.pageInfo && s.media.pageInfo.hasNextPage) && page < 40
                     if (more) loadMissing(id, page + 1)
                     else {
@@ -479,6 +484,76 @@ function init() {
                 }
                 publishStudio(id)
             }, fast: true }, true)
+        }
+
+        // ---------------------------------------------------------------- staff pages
+        const staffPages = {} // id -> { id, name, items, total, loading, error, at }
+
+        function loadStaffPage(id, page) {
+            enqueue({ key: "st:" + id + ":" + page, run: () => {
+                const data = gql("query($id:Int,$p:Int){Staff(id:$id){id name{full} staffMedia(type:ANIME,sort:START_DATE_DESC,perPage:50,page:$p){pageInfo{hasNextPage total} edges{staffRole node{" + MEDIA_FIELDS + " genres studios(isMain:true){nodes{id name}}}}}}}", { id: id, p: page })
+                const st = data && data.Staff
+                if (!st) throw new Error("staff not found")
+                const sp = staffPages[id] || (staffPages[id] = { id: id, name: "", items: [], total: 0, loading: true, error: "", at: 0 })
+                sp.name = String((st.name && st.name.full) || sp.name || "Staff " + id)
+                if (page === 1) sp.items = []
+                sp.total = Number(st.staffMedia && st.staffMedia.pageInfo && st.staffMedia.pageInfo.total) || 0
+                const byId = {}
+                sp.items.forEach((m) => { byId[m.id] = m })
+                ;((st.staffMedia && st.staffMedia.edges) || []).filter((e) => e && e.node).forEach((e) => {
+                    const n = e.node
+                    const role = String(e.staffRole || "")
+                    const mid = Number(n.id)
+                    if (byId[mid]) {
+                        if (role && byId[mid].roles.indexOf(role) < 0) byId[mid].roles.push(role)
+                        return
+                    }
+                    const m = slimMedia(n)
+                    m.roles = role ? [role] : []
+                    m.studios = ((n.studios && n.studios.nodes) || []).filter(Boolean).map((x) => ({ id: Number(x.id), name: String(x.name) }))
+                    byId[mid] = m
+                    sp.items.push(m)
+                })
+                sortNewest(sp.items)
+                const more = !!(st.staffMedia && st.staffMedia.pageInfo && st.staffMedia.pageInfo.hasNextPage) && page < 10
+                if (more) loadStaffPage(id, page + 1)
+                else {
+                    sp.loading = false
+                    sp.at = Date.now()
+                }
+                publishStaff(id)
+            }, fast: true }, true)
+        }
+
+        function openStaff(id, name) {
+            let sp = staffPages[id]
+            if (!sp || sp.error || (!sp.loading && Date.now() - sp.at > STUDIO_PAGE_TTL)) {
+                sp = staffPages[id] = { id: id, name: name || "", items: [], total: 0, loading: true, error: "", at: 0 }
+                loadStaffPage(id, 1)
+            }
+            publishStaff(id)
+        }
+
+        function publishStaff(id) {
+            const sp = staffPages[id]
+            if (!sp) return
+            const map = listMap()
+            const items = sp.items.map((m) => {
+                const e = map[m.id]
+                return Object.assign({}, m, { my: e ? e.st : "", myScore: e ? e.score : 0 })
+            })
+            const studios = {}
+            items.forEach((m) => { m.studios.forEach((x) => {
+                const o = studios[x.id] || (studios[x.id] = { id: x.id, name: x.name, count: 0 })
+                o.count++
+            }) })
+            const list = Object.keys(studios).map((k) => studios[k]).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+            let watched = 0
+            items.forEach((m) => { if (m.my === "COMPLETED" || m.my === "REPEATING") watched++ })
+            staffState.set({
+                id: id, name: sp.name, loading: sp.loading, error: sp.error, total: sp.total, items: items,
+                studios: list, watched: watched, following: !!follows.staff[id], seq: ++seq,
+            })
         }
 
         function openStudio(id, name) {
@@ -530,6 +605,7 @@ function init() {
         })
         const dataState = ctx.state(null)
         const studioState = ctx.state(null)
+        const staffState = ctx.state(null)
         const searchState = ctx.state({ q: "", results: [], loading: false, error: "" })
         const browseState = ctx.state({ items: [], more: true, loading: false, error: "" })
         let browseItems = []
@@ -537,6 +613,7 @@ function init() {
         let browseMore = true
         wv.channel.sync("sf:data", dataState)
         wv.channel.sync("sf:studio", studioState)
+        wv.channel.sync("sf:staff", staffState)
         wv.channel.sync("sf:search", searchState)
         wv.channel.sync("sf:browse", browseState)
         let seq = 0
@@ -553,9 +630,9 @@ function init() {
 
         // This function runs inside the page: it is sent as text
         function sfClient() {
-            var D = null, S = null, SR = null, BR = null
+            var D = null, S = null, ST2 = null, SR = null, BR = null, vk = "studio", backTab = "studios"
             var tab = "feed", view = 0, searchQ = "", sortKey = "watched", onlyFollowed = false
-            var F = { genre: "", year: "", season: "", format: "", status: "", sort: "new", my: "" }
+            var F = { genre: "", year: "", season: "", format: "", status: "", sort: "new", my: "", studio: "" }
             var $ = function (id) { return document.getElementById(id) }
             function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c] }) }
             var ST = { RELEASING: ["Airing", "g"], NOT_YET_RELEASED: ["Upcoming", "o"], FINISHED: ["Finished", ""], CANCELLED: ["Cancelled", ""], HIATUS: ["Hiatus", "o"] }
@@ -577,7 +654,7 @@ function init() {
                     + "<div class=\"meta\">" + esc(m.sources.join(", ")) + "</div></div></div>"
             }
             function rowHtml(kind, o, follow) {
-                return "<div class=\"row\"><div class=\"l\"><div class=\"nm\">" + (kind === "studio" ? "<span class=\"lnk\" data-a=\"studio\" data-id=\"" + o.id + "\" data-n=\"" + esc(o.name) + "\">" + esc(o.name) + "</span>" : esc(o.name)) + (o.role ? " <span class=\"pill\">" + esc(o.role) + "</span>" : "") + "</div>"
+                return "<div class=\"row\"><div class=\"l\"><div class=\"nm\">" + ("<span class=\"lnk\" data-a=\"" + kind + "\" data-id=\"" + o.id + "\" data-n=\"" + esc(o.name) + "\">" + esc(o.name) + "</span>") + (o.role ? " <span class=\"pill\">" + esc(o.role) + "</span>" : "") + "</div>"
                     + (o.count ? "<div class=\"why\">In " + o.count + " of your top-rated: " + esc((o.titles || []).join(", ")) + "</div>" : "") + "</div>"
                     + "<button data-a=\"" + (follow ? "follow" : "unfollow") + "\" data-k=\"" + kind + "\" data-id=\"" + o.id + "\" data-n=\"" + esc(o.name) + "\">" + (follow ? "Follow" : "Unfollow") + "</button></div>"
             }
@@ -604,6 +681,47 @@ function init() {
                 $("status").innerHTML = s
             }
 
+            function dk(m) { return m.date ? m.date[0] * 10000 + m.date[1] * 100 + m.date[2] : 99999999 }
+            function sortList(list) {
+                if (F.sort === "score") list.sort(function (a, b) { return b.score - a.score })
+                else if (F.sort === "old") list.sort(function (a, b) { return dk(a) - dk(b) })
+                else if (F.sort === "title") list.sort(function (a, b) { return a.title.localeCompare(b.title) })
+                else list.sort(function (a, b) { return dk(b) - dk(a) })
+            }
+            function sortSelect() {
+                return "<select data-f=\"sort\"><option value=\"new\"" + (F.sort === "new" ? " selected" : "") + ">Newest</option><option value=\"old\"" + (F.sort === "old" ? " selected" : "") + ">Oldest</option><option value=\"score\"" + (F.sort === "score" ? " selected" : "") + ">Highest score</option><option value=\"title\"" + (F.sort === "title" ? " selected" : "") + ">Title</option></select>"
+            }
+            function cardHtml(m, extra) {
+                var p = ST[m.status]
+                return "<div class=\"c\"><div class=\"cv\" data-a=\"open\" data-id=\"" + m.id + "\"><img src=\"" + esc(m.cover) + "\" alt=\"\">" + (p ? "<span class=\"pl " + p[1] + "\">" + p[0] + "</span>" : "") + (m.score ? "<span class=\"scr\">" + m.score + "%</span>" : "") + (m.my ? "<span class=\"mine\">" + (MY[m.my] || m.my) + (m.myScore ? " " + (m.myScore / 10).toFixed(1) : "") + "</span>" : "") + "</div>"
+                    + "<div class=\"t\" data-a=\"open\" data-id=\"" + m.id + "\">" + esc(m.title) + "</div><div class=\"m\">" + esc([m.year || "", m.format].filter(Boolean).join(" | ")) + "</div>" + (extra || "") + "</div>"
+            }
+
+            // ---- staff page
+            function staffView() {
+                if (!ST2 || ST2.id !== view) { $("out").innerHTML = "<div class=\"back\" data-a=\"back\">&larr; Back</div><div class=\"note\">Loading...</div>"; return }
+                var list = ST2.items.filter(function (m) {
+                    if (F.studio && !m.studios.some(function (x) { return String(x.id) === F.studio })) return false
+                    if (F.my === "watched" && !(m.my === "COMPLETED" || m.my === "REPEATING")) return false
+                    if (F.my === "onlist" && !m.my) return false
+                    if (F.my === "notlisted" && m.my) return false
+                    return true
+                })
+                sortList(list)
+                var head = "<div class=\"back\" data-a=\"back\">&larr; Back</div><div class=\"shead\"><h2><span class=\"lnk\" data-a=\"web\" data-k=\"staff\" data-id=\"" + ST2.id + "\" title=\"Open on AniList\">" + esc(ST2.name || "Staff") + "</span></h2>"
+                    + "<button data-a=\"" + (ST2.following ? "unfollow" : "follow") + "\" data-k=\"staff\" data-id=\"" + ST2.id + "\" data-n=\"" + esc(ST2.name) + "\">" + (ST2.following ? "Unfollow" : "Follow") + "</button></div>"
+                    + "<div class=\"facts\"><span>" + ST2.items.length + " anime</span><span>" + ST2.studios.length + " studios</span><span>You watched " + ST2.watched + "</span>" + (ST2.loading ? "<span class=\"dim\">Loading more...</span>" : "") + "</div>"
+                var chips = ST2.studios.length ? "<h3>Studios they worked with</h3><div class=\"chips\">" + ST2.studios.map(function (x) { return "<span class=\"chip\" data-a=\"studio\" data-id=\"" + x.id + "\" data-n=\"" + esc(x.name) + "\">" + esc(x.name) + " <b>" + x.count + "</b></span>" }).join("") + "</div>" : ""
+                var bar = "<div class=\"bar2\"><select data-f=\"studio\"><option value=\"\">All studios</option>" + ST2.studios.map(function (x) { return "<option value=\"" + x.id + "\"" + (F.studio === String(x.id) ? " selected" : "") + ">" + esc(x.name) + "</option>" }).join("") + "</select>"
+                    + "<select data-f=\"my\"><option value=\"\">My list: any</option><option value=\"watched\"" + (F.my === "watched" ? " selected" : "") + ">Watched</option><option value=\"onlist\"" + (F.my === "onlist" ? " selected" : "") + ">On my list</option><option value=\"notlisted\"" + (F.my === "notlisted" ? " selected" : "") + ">Not on my list</option></select>"
+                    + sortSelect() + "</div>"
+                var cards = list.map(function (m) {
+                    return cardHtml(m, (m.roles.length ? "<div class=\"m\">" + esc(m.roles.join(", ")) + "</div>" : "") + (m.studios.length ? "<div class=\"m\">" + esc(m.studios.map(function (x) { return x.name }).join(", ")) + "</div>" : ""))
+                }).join("")
+                $("out").innerHTML = head + chips + bar + (list.length ? "<div class=\"cgrid\">" + cards + "</div>" : "<div class=\"note\">" + (ST2.loading ? "Loading..." : "No anime match these filters.") + "</div>")
+                if (ST2.error) $("out").insertAdjacentHTML("afterbegin", "<div class=\"note err\">" + esc(ST2.error) + "</div>")
+            }
+
             // ---- studio page
             function studioView() {
                 if (!S || S.id !== view) { $("out").innerHTML = "<div class=\"note\">Loading the studio...</div>"; return }
@@ -628,10 +746,8 @@ function init() {
                     if (F.my === "notlisted" && m.my) return false
                     return true
                 })
-                if (F.sort === "score") list.sort(function (a, b) { return b.score - a.score })
-                else if (F.sort === "old") list.sort(function (a, b) { return (a.date ? a.date[0] * 10000 + a.date[1] * 100 + a.date[2] : 99999999) - (b.date ? b.date[0] * 10000 + b.date[1] * 100 + b.date[2] : 99999999) })
-                else if (F.sort === "title") list.sort(function (a, b) { return a.title.localeCompare(b.title) })
-                var head = "<div class=\"back\" data-a=\"back\">&larr; Back to studios</div><div class=\"shead\"><h2><span class=\"lnk\" data-a=\"web\" data-id=\"" + S.id + "\" title=\"Open on AniList\">" + esc(S.name || "Studio") + "</span></h2>"
+                sortList(list)
+                var head = "<div class=\"back\" data-a=\"back\">&larr; Back</div><div class=\"shead\"><h2><span class=\"lnk\" data-a=\"web\" data-id=\"" + S.id + "\" title=\"Open on AniList\">" + esc(S.name || "Studio") + "</span></h2>"
                     + "<button data-a=\"" + (S.following ? "unfollow" : "follow") + "\" data-k=\"studio\" data-id=\"" + S.id + "\" data-n=\"" + esc(S.name) + "\">" + (S.following ? "Unfollow" : "Follow this studio") + "</button></div>"
                     + "<div class=\"facts\"><span>" + (S.total || items.length) + " shows</span>" + (S.avg ? "<span>Avg score " + S.avg + "%</span>" : "") + "<span>You watched " + S.watched + "</span>" + (S.myAvg ? "<span>Your avg " + S.myAvg + "/10</span>" : "") + (S.loading ? "<span class=\"dim\">Loading more...</span>" : "")
                     + (S.extraLoading ? "<span class=\"dim\">Loading missing anime...</span>" : S.canMore ? "<button data-a=\"missing\">Load missing anime</button>" : S.extra ? "<span class=\"dim\">" + (S.added ? S.added + " missing anime added" : "Nothing was missing") + "</span>" : "") + "</div>"
@@ -642,12 +758,8 @@ function init() {
                     + "<select data-f=\"format\">" + options(keys(formats), F.format, "All formats") + "</select>"
                     + "<select data-f=\"status\">" + options(keys(statuses), F.status, "All status") + "</select>"
                     + "<select data-f=\"my\"><option value=\"\">My list: any</option><option value=\"watched\"" + (F.my === "watched" ? " selected" : "") + ">Watched</option><option value=\"onlist\"" + (F.my === "onlist" ? " selected" : "") + ">On my list</option><option value=\"notlisted\"" + (F.my === "notlisted" ? " selected" : "") + ">Not on my list</option></select>"
-                    + "<select data-f=\"sort\"><option value=\"new\"" + (F.sort === "new" ? " selected" : "") + ">Newest</option><option value=\"old\"" + (F.sort === "old" ? " selected" : "") + ">Oldest</option><option value=\"score\"" + (F.sort === "score" ? " selected" : "") + ">Highest score</option><option value=\"title\"" + (F.sort === "title" ? " selected" : "") + ">Title</option></select></div>"
-                var cards = list.map(function (m) {
-                    var p = ST[m.status]
-                    return "<div class=\"c\"><div class=\"cv\" data-a=\"open\" data-id=\"" + m.id + "\"><img src=\"" + esc(m.cover) + "\" alt=\"\">" + (p ? "<span class=\"pl " + p[1] + "\">" + p[0] + "</span>" : "") + (m.score ? "<span class=\"scr\">" + m.score + "%</span>" : "") + (m.my ? "<span class=\"mine\">" + (MY[m.my] || m.my) + (m.myScore ? " " + (m.myScore / 10).toFixed(1) : "") + "</span>" : "") + "</div>"
-                        + "<div class=\"t\" data-a=\"open\" data-id=\"" + m.id + "\">" + esc(m.title) + "</div><div class=\"m\">" + esc([m.year || "", m.format].filter(Boolean).join(" | ")) + "</div></div>"
-                }).join("")
+                    + sortSelect() + "</div>"
+                var cards = list.map(function (m) { return cardHtml(m) }).join("")
                 // keep the filter boxes while the cards change
                 var keep = $("out").querySelector(".bar2") ? document.activeElement : null
                 $("out").innerHTML = head + bar + (list.length ? "<div class=\"cgrid\">" + cards + "</div>" : "<div class=\"note\">" + (S.loading ? "Loading..." : "No anime match these filters.") + "</div>")
@@ -706,7 +818,7 @@ function init() {
                 var o = $("out")
                 var f = D.followed
                 if (tab === "studios") {
-                    if (view) studioView()
+                    if (view) { if (vk === "staff") staffView(); else studioView() }
                     else studiosView()
                     return
                 }
@@ -731,7 +843,8 @@ function init() {
             }
 
             window.webview.on("sf:data", function (d) { D = d; draw() })
-            window.webview.on("sf:studio", function (s) { S = s; if (tab === "studios" && view) studioView() })
+            window.webview.on("sf:studio", function (s) { S = s; if (tab === "studios" && view && vk === "studio") studioView() })
+            window.webview.on("sf:staff", function (s) { ST2 = s; if (tab === "studios" && view && vk === "staff") staffView() })
             window.webview.on("sf:search", function (s) { SR = s; if (tab === "studios" && !view && searchQ) studiosView() })
             window.webview.on("sf:browse", function (s) { BR = s; if (tab === "studios" && !view && !searchQ) studiosView() })
 
@@ -751,7 +864,7 @@ function init() {
                 if (t.id === "sortk") { sortKey = t.value; draw(); return }
                 if (t.id === "onlyf") { onlyFollowed = t.checked; draw(); return }
                 if (t.id === "browseall") { window.webview.send("sf:browseall", { v: t.checked }); return }
-                if (t.dataset && t.dataset.f) { F[t.dataset.f] = t.value; studioView() }
+                if (t.dataset && t.dataset.f) { F[t.dataset.f] = t.value; if (vk === "staff") staffView(); else studioView() }
             })
             document.addEventListener("click", function (e) {
                 var t = e.target.closest("[data-tab],[data-a],#reload")
@@ -759,15 +872,25 @@ function init() {
                 if (t.dataset.tab) { tab = t.dataset.tab; view = 0; draw(); if (tab === "studios") window.webview.send("sf:studios", {}); return }
                 if (t.id === "reload") { window.webview.send("sf:reload", {}); return }
                 var a = t.dataset.a
-                if (a === "back") { view = 0; S = null; draw(); return }
+                if (a === "back") { view = 0; S = null; ST2 = null; tab = backTab; draw(); if (tab === "studios") window.webview.send("sf:studios", {}); return }
                 if (a === "browsemore") { window.webview.send("sf:browse", {}); return }
                 if (a === "missing") { window.webview.send("sf:missing", { id: view }); return }
-                if (a === "web") { window.webview.send("sf:web", { id: Number(t.dataset.id) }); return }
+                if (a === "web") { window.webview.send("sf:web", { id: Number(t.dataset.id), k: t.dataset.k || "studio" }); return }
+                if (a === "staff") {
+                    if (!view) backTab = tab
+                    tab = "studios"; vk = "staff"; view = Number(t.dataset.id); ST2 = null
+                    F = { genre: "", year: "", season: "", format: "", status: "", sort: "new", my: "", studio: "" }
+                    window.webview.send("sf:openstaff", { id: view, n: t.dataset.n || "" })
+                    draw()
+                    return
+                }
                 if (a === "studio") {
                     // the follow button sits inside the card: it must not open the studio
+                    if (!view) backTab = tab
+                    tab = "studios"; vk = "studio"
                     view = Number(t.dataset.id)
                     S = null
-                    F = { genre: "", year: "", season: "", format: "", status: "", sort: "new", my: "" }
+                    F = { genre: "", year: "", season: "", format: "", status: "", sort: "new", my: "", studio: "" }
                     window.webview.send("sf:openstudio", { id: view, n: t.dataset.n || "" })
                     draw()
                     return
@@ -795,6 +918,7 @@ function init() {
                 + ".sc2{position:relative;padding:.85rem .9rem;border-radius:.8rem;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);cursor:pointer;min-height:5.6rem}.sc2:hover{background:rgba(255,255,255,.08)}"
                 + ".sn{font-weight:700;color:#fff;margin-bottom:.3rem;padding-right:5rem}.st{display:flex;gap:.8rem;color:#a1a1aa;font-size:.8rem;flex-wrap:wrap}.st.me{color:#c4b9ff;margin-top:.15rem}"
                 + ".fbtn{position:absolute;right:.6rem;top:.6rem;display:none;font-size:.78rem;padding:.2rem .6rem}.sc2:hover .fbtn{display:block}"
+                + ".chips{display:flex;flex-wrap:wrap;gap:.4rem;margin:.4rem 0 1rem}.chip{padding:.25rem .65rem;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);cursor:pointer}.chip:hover{background:rgba(255,255,255,.12)}.chip b{color:#a1a1aa;font-weight:600;margin-left:.2rem}h3{font-size:1rem;margin:.6rem 0 .2rem}"
                 + ".back{display:inline-block;margin:.2rem 0 .8rem;color:#a1a1aa;cursor:pointer}.back:hover{color:#fff}.shead{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}.shead h2{margin:0;font-size:1.4rem}"
                 + ".facts{display:flex;gap:1rem;flex-wrap:wrap;color:#a1a1aa;margin:.5rem 0 1rem}"
                 + ".cgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(10.5rem,1fr));gap:1rem}.c{position:relative}.cv{position:relative;aspect-ratio:6/8;border-radius:.6rem;overflow:hidden;background:#161616;cursor:pointer}.cv img{width:100%;height:100%;object-fit:cover}"
@@ -874,7 +998,7 @@ function init() {
         wv.channel.on("sf:web", async (p) => {
             const id = Number(p && p.id)
             if (!id) return
-            const url = "https://anilist.co/studio/" + id
+            const url = "https://anilist.co/" + (p.k === "staff" ? "staff" : "studio") + "/" + id
             try {
                 const script = await ctx.dom.createElement("script")
                 script.setProperty("text", "window.open(" + JSON.stringify(url) + ",\"_blank\");document.currentScript&&document.currentScript.remove()")
@@ -921,6 +1045,9 @@ function init() {
                 }
             }, 20)
         })
+        wv.channel.on("sf:openstaff", (p) => {
+            if (p && p.id) openStaff(Number(p.id), String(p.n || ""))
+        })
         wv.channel.on("sf:openstudio", (p) => {
             if (p && p.id) openStudio(Number(p.id), String(p.n || ""))
         })
@@ -944,6 +1071,7 @@ function init() {
             }
             publish()
             if (p.k === "studio" && studioPages[id]) publishStudio(id)
+            if (p.k === "staff" && staffPages[id]) publishStaff(id)
         })
     })
 }

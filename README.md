@@ -11,7 +11,9 @@ Studio Follow adds its own page where you follow studios, directors, original cr
 - **Studios** - search every studio on AniList. Cards show the number of shows, the average score, **how many you watched** and **your average score**. Sort by shows watched, your average, name, shows released or highest average score. **Hover a card to follow it.**
 - **Studio page** - click a studio to see all its anime with filters for **Genre, Year, Season, Format, Status, My list (watched / on list / not on list)** and **Sort**, and a **Follow** button.
 - **Browse all AniList studios** - tick it on the Studios tab to list every studio on AniList (most favourited first, 24 at a time, with **Load more studios**). Off by default: the tab then shows only the studios of your list.
-- **Load missing anime** - the studio page lists the shows where the studio is the main studio. The **Load missing anime** button adds every other show it took part in, and anything past the first pages.
+- **Staff page** - click a director, original creator or composer (Suggestions, Following) to see every anime they worked on with their role, the studios they worked with (click one to open it) and filters for studio, my list and sort. The name opens their AniList page.
+- **Suggestions open studio pages** - clicking a studio name in Suggestions or Following opens its page, and Back returns to where you were.
+- **Load missing anime** - the studio page lists the shows where the studio is the main studio. The **Load missing anime** button adds every other show it took part in, and anything past the first pages. Added shows follow the sort you picked (Newest by default).
 - **Studio name link** - click the studio name on its page to open it on AniList.
 - **Following** - everyone you follow, with **Unfollow**.
 
@@ -71,6 +73,7 @@ AniList limits how many requests one connection can make, and Seanime itself use
 
 ## Changelog
 
+- **1.5.0** - Staff pages (studios and anime per person), studio names in Suggestions now open the studio page, and anime added by Load missing anime now follow the Newest sort.
 - **1.4.0** - Browse all AniList studios (optional), Load missing anime button on studio pages, studio name opens its AniList page (needs the script permission: remove and re-add the plugin, then grant it).
 - **1.3.0** - Pace menu and growing waits after a rate limit.
 - **1.2.0** - Gentler loading, saved data.
