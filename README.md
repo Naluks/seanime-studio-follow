@@ -4,6 +4,14 @@
 
 Studio Follow adds its own page where you follow studios, directors, original creators and series composers, and see everything new they make. You can also search every studio on AniList and browse all the anime a studio released.
 
+| | |
+| --- | --- |
+| **ID** | `studio-follow` |
+| **Author** | Naluks |
+| **Language** | Multi-language, written in JavaScript |
+| **Manifest URL** | `https://raw.githubusercontent.com/Naluks/seanime-studio-follow/main/studio-follow.json` |
+| **Website** | https://github.com/Naluks/seanime-studio-follow |
+
 ## Features
 
 - **New & upcoming** - recent, airing and upcoming anime from everyone you follow. Anime already on your list are hidden unless you tick *Show anime already on my list*.
